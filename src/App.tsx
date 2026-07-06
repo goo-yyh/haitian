@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   AimOutlined,
   ApartmentOutlined,
+  ArrowLeftOutlined,
   AuditOutlined,
   BarChartOutlined,
   BellOutlined,
@@ -14,6 +15,7 @@ import {
   DatabaseOutlined,
   DeploymentUnitOutlined,
   FieldTimeOutlined,
+  FileDoneOutlined,
   FileSearchOutlined,
   FilterOutlined,
   FundProjectionScreenOutlined,
@@ -24,6 +26,7 @@ import {
   RobotOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
+  SendOutlined,
   SettingOutlined,
   ShopOutlined,
   SyncOutlined,
@@ -72,6 +75,7 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useParams,
 } from 'react-router-dom';
 
 const { Header, Sider, Content } = Layout;
@@ -105,6 +109,7 @@ type Supplier = {
 };
 
 type Agent = {
+  key: string;
   name: string;
   icon: ReactNode;
   goal: string;
@@ -145,6 +150,9 @@ const pathPageEntries = Object.entries(pagePath).map(([key, path]) => [path, key
 
 function getPageFromPath(pathname: string): PageKey {
   const normalized = pathname === '/' ? '/dashboard' : pathname.replace(/\/+$/, '');
+  if (normalized.startsWith(`${pagePath.agents}/`)) {
+    return 'agents';
+  }
   return pathPageEntries.find(([path]) => path === normalized)?.[1] ?? 'dashboard';
 }
 
@@ -251,6 +259,7 @@ const architectureCards = [
 
 const agents: Agent[] = [
   {
+    key: 'sourcing',
     name: '寻源 Agent',
     icon: <FileSearchOutlined />,
     goal: '让优质资源主动浮现，将数周级寻源调研压缩至小时级。',
@@ -261,6 +270,7 @@ const agents: Agent[] = [
     accent: '#1677ff',
   },
   {
+    key: 'pricing',
     name: '核价 Agent',
     icon: <LineChartOutlined />,
     goal: '识别价格虚高、异常报价和原材料联动波动。',
@@ -271,6 +281,7 @@ const agents: Agent[] = [
     accent: '#e60012',
   },
   {
+    key: 'profile',
     name: '画像 Agent',
     icon: <TeamOutlined />,
     goal: '自动生成和更新供应商 360 度画像。',
@@ -281,6 +292,7 @@ const agents: Agent[] = [
     accent: '#13a8a8',
   },
   {
+    key: 'allocation',
     name: '份额 Agent',
     icon: <FundProjectionScreenOutlined />,
     goal: '基于综合评分、业务约束和风险因素推荐份额分配。',
@@ -291,6 +303,7 @@ const agents: Agent[] = [
     accent: '#722ed1',
   },
   {
+    key: 'risk',
     name: '风险 Agent',
     icon: <SafetyCertificateOutlined />,
     goal: '实时监控、智能预警和应急方案推荐。',
@@ -301,6 +314,7 @@ const agents: Agent[] = [
     accent: '#fa8c16',
   },
   {
+    key: 'dispatch',
     name: '调度 Agent',
     icon: <DeploymentUnitOutlined />,
     goal: '支持产能、订单、供应商资源和柔性供应池动态调度。',
@@ -311,6 +325,184 @@ const agents: Agent[] = [
     accent: '#52c41a',
   },
 ];
+
+type AgentRunMessage = {
+  id: string;
+  role: 'user' | 'thinking' | 'answer' | 'artifact';
+  title: string;
+  content: string;
+  items?: string[];
+  timestamp: string;
+};
+
+function getDefaultAgentPrompt(agent: Agent) {
+  return `请启动${agent.name}，基于${agent.input.join('、')}完成一次任务，输出${agent.output.join('、')}，并说明关键判断依据与需要人工确认的事项。`;
+}
+
+function getAgentAnswer(agent: Agent) {
+  return `${agent.name} 已完成本轮模拟编排：已读取 ${agent.input.length} 类输入，完成规则校验、数据匹配、风险复核和结果汇总。建议先进入人工确认，再同步到采购执行与审计追溯。`;
+}
+
+function getAgentThinkingItems(agent: Agent) {
+  return [
+    `任务理解：识别当前目标属于「${agent.name}」职责范围，先界定业务场景、输出边界和需要人工确认的节点。`,
+    `输入校验：逐项检查 ${agent.input.join('、')} 是否完整，标记缺失字段、异常值和需要补充的业务口径。`,
+    '数据检索：从资源湖读取供应商主数据、价格记录、质量交付表现、风险标签和历史审批意见。',
+    '规则推理：调用品类策略、阈值规则、授权规则和审计策略，形成可解释的判断链路。',
+    `结果组织：按照 ${agent.output.join('、')} 的格式生成结构化结论，并保留每一项结论的依据。`,
+    '人工确认：将高风险建议、跨部门影响和需要主管拍板的事项放入确认清单，避免模型直接越权执行。',
+  ];
+}
+
+function getAgentArtifactName(agent: Agent) {
+  return `${agent.key}-agent-output.md`;
+}
+
+function getMessageTime() {
+  return new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date());
+}
+
+function getMessageTypeSpeed(role: AgentRunMessage['role']) {
+  if (role === 'artifact') {
+    return 34;
+  }
+  if (role === 'answer') {
+    return 40;
+  }
+  return 42;
+}
+
+function getItemTypeSpeed(role: AgentRunMessage['role']) {
+  if (role === 'artifact') {
+    return 30;
+  }
+  if (role === 'answer') {
+    return 36;
+  }
+  return 38;
+}
+
+function getLineGap(role: AgentRunMessage['role']) {
+  return role === 'thinking' ? 1200 : 1000;
+}
+
+function getListStartDelay(message: Pick<AgentRunMessage, 'content' | 'role'>) {
+  if (message.role === 'user') {
+    return 0;
+  }
+  return message.content.length * getMessageTypeSpeed(message.role) + 1000;
+}
+
+function getSequentialListDuration(message: Pick<AgentRunMessage, 'content' | 'items' | 'role'>) {
+  if (!message.items?.length) {
+    return 0;
+  }
+
+  return message.items.reduce(
+    (total, entry) => total + entry.length * getItemTypeSpeed(message.role) + getLineGap(message.role),
+    getListStartDelay(message),
+  );
+}
+
+function getMessageOutputDuration(message: Pick<AgentRunMessage, 'content' | 'items' | 'role'>) {
+  if (message.role === 'user') {
+    return 0;
+  }
+
+  return Math.max(message.content.length * getMessageTypeSpeed(message.role), getSequentialListDuration(message));
+}
+
+function TypewriterText({
+  text,
+  speed = 22,
+  startDelay = 0,
+  onTick,
+}: {
+  text: string;
+  speed?: number;
+  startDelay?: number;
+  onTick?: () => void;
+}) {
+  const [visibleText, setVisibleText] = useState('');
+
+  useEffect(() => {
+    setVisibleText('');
+    let index = 0;
+    let interval: number | undefined;
+    const delay = window.setTimeout(() => {
+      interval = window.setInterval(() => {
+        index += 1;
+        setVisibleText(text.slice(0, index));
+        onTick?.();
+        if (index >= text.length && interval) {
+          window.clearInterval(interval);
+        }
+      }, speed);
+    }, startDelay);
+
+    return () => {
+      window.clearTimeout(delay);
+      if (interval) {
+        window.clearInterval(interval);
+      }
+    };
+  }, [onTick, speed, startDelay, text]);
+
+  return (
+    <span className="typewriter-text">
+      {visibleText}
+      {visibleText.length < text.length && <span className="typewriter-cursor" />}
+    </span>
+  );
+}
+
+function SequentialTypewriterList({
+  items,
+  renderItem,
+  speed = 34,
+  startDelay = 0,
+  lineGap = 900,
+  onTick,
+}: {
+  items: string[];
+  renderItem: (entry: string, index: number, node: ReactNode) => ReactNode;
+  speed?: number;
+  startDelay?: number;
+  lineGap?: number;
+  onTick?: () => void;
+}) {
+  const [visibleCount, setVisibleCount] = useState(0);
+
+  useEffect(() => {
+    setVisibleCount(0);
+    const timers: number[] = [];
+    let elapsed = startDelay;
+
+    items.forEach((entry, index) => {
+      timers.push(window.setTimeout(() => {
+        setVisibleCount(index + 1);
+        onTick?.();
+      }, elapsed));
+      elapsed += entry.length * speed + lineGap;
+    });
+
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+    };
+  }, [items, lineGap, onTick, speed, startDelay]);
+
+  return (
+    <>
+      {items.slice(0, visibleCount).map((entry, index) =>
+        renderItem(entry, index, <TypewriterText text={entry} speed={speed} onTick={onTick} />),
+      )}
+    </>
+  );
+}
 
 const flowSteps = [
   {
@@ -1317,8 +1509,10 @@ function Platforms({ active, onChange }: { active: PlatformPageKey; onChange: (k
 }
 
 function AgentsPage() {
+  const navigate = useNavigate();
   const [activeAgent, setActiveAgent] = useState(agents[0]);
   const [autoApprove, setAutoApprove] = useState(false);
+  const selectAgent = (agent: Agent) => setActiveAgent(agent);
 
   return (
     <Space direction="vertical" size={18} className="page-stack">
@@ -1339,7 +1533,15 @@ function AgentsPage() {
           <Col xs={24} md={12} xl={8} key={agent.name}>
             <Card
               className={`agent-card ${activeAgent.name === agent.name ? 'agent-card-active' : ''}`}
-              onClick={() => setActiveAgent(agent)}
+              role="button"
+              tabIndex={0}
+              onClick={() => selectAgent(agent)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  selectAgent(agent);
+                }
+              }}
             >
               <Space align="start">
                 <span className="agent-icon" style={{ color: agent.accent, background: `${agent.accent}18` }}>
@@ -1363,7 +1565,7 @@ function AgentsPage() {
       <Card
         title={`${activeAgent.name} 编排详情`}
         extra={
-          <Button type="primary" icon={<ThunderboltOutlined />} onClick={() => message.success(`${activeAgent.name} 已开始运行`)}>
+          <Button type="primary" icon={<ThunderboltOutlined />} onClick={() => navigate(`/agents/${activeAgent.key}`)}>
             执行任务
           </Button>
         }
@@ -1394,6 +1596,230 @@ function AgentsPage() {
         </Row>
       </Card>
     </Space>
+  );
+}
+
+function AgentExecutionPage() {
+  const { agentKey } = useParams();
+  const navigate = useNavigate();
+  const selectedAgent = agents.find((agent) => agent.key === agentKey);
+  const agent = selectedAgent ?? agents[0];
+  const defaultPrompt = useMemo(() => getDefaultAgentPrompt(agent), [agent]);
+  const timeoutRef = useRef<number[]>([]);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const [draft, setDraft] = useState(defaultPrompt);
+  const [running, setRunning] = useState(false);
+  const [messages, setMessages] = useState<AgentRunMessage[]>([]);
+  const scrollConversationToBottom = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      conversationRef.current?.scrollTo({
+        top: conversationRef.current.scrollHeight,
+        behavior: 'smooth',
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    timeoutRef.current.forEach((timer) => window.clearTimeout(timer));
+    timeoutRef.current = [];
+    setMessages([]);
+    setDraft(defaultPrompt);
+    setRunning(false);
+
+    return () => {
+      timeoutRef.current.forEach((timer) => window.clearTimeout(timer));
+      timeoutRef.current = [];
+    };
+  }, [agent.key, defaultPrompt]);
+
+  useEffect(() => {
+    scrollConversationToBottom();
+  }, [messages, scrollConversationToBottom]);
+
+  useEffect(() => {
+    if (!running) {
+      return undefined;
+    }
+
+    const scrollTimer = window.setInterval(scrollConversationToBottom, 260);
+    return () => window.clearInterval(scrollTimer);
+  }, [running, scrollConversationToBottom]);
+
+  if (!selectedAgent) {
+    return <Navigate to={pagePath.agents} replace />;
+  }
+
+  const appendMessage = (nextMessage: Omit<AgentRunMessage, 'id' | 'timestamp'>) => {
+    setMessages((current) => [
+      ...current,
+      {
+        ...nextMessage,
+        id: `${nextMessage.role}-${Date.now()}-${current.length}`,
+        timestamp: getMessageTime(),
+      },
+    ]);
+  };
+
+  const handleSend = () => {
+    const prompt = draft.trim();
+    if (!prompt || running) {
+      return;
+    }
+
+    appendMessage({
+      role: 'user',
+      title: '采购运营输入',
+      content: prompt,
+    });
+    setDraft('');
+    setRunning(true);
+
+    const thinkingMessage: Omit<AgentRunMessage, 'id' | 'timestamp'> = {
+      role: 'thinking',
+      title: `${agent.name} 思考中`,
+      content: `我会先拆解任务意图，再逐项核对 ${agent.input.join('、')}。本次任务不会直接改写真实业务数据，会把可执行建议、风险提示和人工确认项分开输出。`,
+      items: getAgentThinkingItems(agent),
+    };
+    const answerMessage: Omit<AgentRunMessage, 'id' | 'timestamp'> = {
+      role: 'answer',
+      title: `${agent.name} 回答`,
+      content: `${getAgentAnswer(agent)} 我已经把结论拆成可复核字段：每一项都会带上输入依据、命中规则、风险级别和建议动作，便于采购主管快速判断是否采纳。`,
+      items: agent.output.map((item) => `${item}：已生成可复核结果，并保留来源依据与人工确认点`),
+    };
+    const artifactMessage: Omit<AgentRunMessage, 'id' | 'timestamp'> = {
+      role: 'artifact',
+      title: `已生成 ${getAgentArtifactName(agent)}`,
+      content: `文件格式：Markdown 任务报告。内容包含任务摘要、输入依据、${agent.output.join('、')}、风险提示、人工确认清单和审计追溯编号。`,
+      items: [
+        `# ${agent.name} 执行报告`,
+        `目标：${agent.goal}`,
+        `输出：${agent.output.join(' / ')}`,
+        '状态：待采购主管确认后写回业务闭环',
+      ],
+    };
+
+    const messageGap = 1800;
+    const thinkingStart = 1200;
+    const answerStart = thinkingStart + getMessageOutputDuration(thinkingMessage) + messageGap;
+    const artifactStart = answerStart + getMessageOutputDuration(answerMessage) + messageGap;
+    const doneAt = artifactStart + getMessageOutputDuration(artifactMessage) + 800;
+
+    const thinkingTimer = window.setTimeout(() => appendMessage(thinkingMessage), thinkingStart);
+    const answerTimer = window.setTimeout(() => appendMessage(answerMessage), answerStart);
+    const artifactTimer = window.setTimeout(() => appendMessage(artifactMessage), artifactStart);
+    const doneTimer = window.setTimeout(() => {
+      setRunning(false);
+      message.success(`${agent.name} 任务已完成`);
+    }, doneAt);
+
+    timeoutRef.current = [thinkingTimer, answerTimer, artifactTimer, doneTimer];
+  };
+
+  return (
+    <div className="agent-workbench">
+      <Card className="agent-console-card">
+        <div className="agent-console-shell">
+          <div className="agent-console-head">
+            <Space align="center" className="agent-console-title">
+              <span className="agent-icon" style={{ color: agent.accent, background: `${agent.accent}18` }}>
+                {agent.icon}
+              </span>
+              <Space direction="vertical" size={2}>
+                <Title level={4}>{agent.name} 模拟执行台</Title>
+                <Text type="secondary">{agent.goal}</Text>
+              </Space>
+            </Space>
+            <Space wrap className="agent-console-actions">
+              <Tag color={agent.status === '运行中' ? 'green' : agent.status === '训练中' ? 'blue' : 'default'}>
+                {agent.status}
+              </Tag>
+              <Tag color="red">审计追溯开启</Tag>
+              <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(pagePath.agents)}>
+                返回编排
+              </Button>
+            </Space>
+          </div>
+
+          <div className="agent-conversation" ref={conversationRef} aria-label={`${agent.name} 会话内容`}>
+            {messages.length === 0 ? (
+              <div className="agent-empty-state">
+                <RobotOutlined />
+                <Title level={5}>等待发送任务</Title>
+                <Paragraph type="secondary">
+                  底部已填入默认 Prompt，发送后会依次展示采购输入、Agent 思考、Agent 回答和最终产出文件。
+                </Paragraph>
+              </div>
+            ) : (
+              messages.map((item) => (
+                <div className={`agent-message agent-message-${item.role}`} key={item.id}>
+                  <div className="agent-message-head">
+                    <Space>
+                      {item.role === 'artifact' ? <FileDoneOutlined /> : <RobotOutlined />}
+                      <Text strong>{item.title}</Text>
+                    </Space>
+                    <Text type="secondary">{item.timestamp}</Text>
+                  </div>
+                  {item.role === 'artifact' && (
+                    <div className="agent-file-card">
+                      <div className="agent-file-icon-large">
+                        <FileDoneOutlined />
+                        <span>MD</span>
+                      </div>
+                      <div className="agent-file-meta">
+                        <Text strong>{getAgentArtifactName(agent)}</Text>
+                        <Text type="secondary">Markdown 任务报告 / 结构化输出 / 待采购主管确认</Text>
+                      </div>
+                    </div>
+                  )}
+                  <Paragraph>
+                    {item.role === 'user' ? (
+                      item.content
+                    ) : (
+                      <TypewriterText
+                        text={item.content}
+                        speed={getMessageTypeSpeed(item.role)}
+                        onTick={scrollConversationToBottom}
+                      />
+                    )}
+                  </Paragraph>
+                  {item.items && (
+                    <div className={item.role === 'artifact' ? 'agent-artifact-body' : 'agent-message-list'}>
+                      <SequentialTypewriterList
+                        items={item.items}
+                        speed={getItemTypeSpeed(item.role)}
+                        startDelay={getListStartDelay(item)}
+                        lineGap={getLineGap(item.role)}
+                        onTick={scrollConversationToBottom}
+                        renderItem={(entry, index, node) => (
+                          <div key={`${entry}-${index}`}>
+                            {item.role === 'artifact' ? <code>{node}</code> : <Text>{node}</Text>}
+                          </div>
+                        )}
+                      />
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="agent-prompt-panel">
+            <Input
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onPressEnter={(event) => {
+                event.preventDefault();
+                handleSend();
+              }}
+              placeholder="请输入要交给 Agent 执行的任务"
+            />
+            <Button type="primary" icon={<SendOutlined />} loading={running} disabled={!draft.trim()} onClick={handleSend}>
+              发送
+            </Button>
+          </div>
+        </div>
+      </Card>
+    </div>
   );
 }
 
@@ -1680,6 +2106,7 @@ function AppShell() {
               element={<Platforms active="decision" onChange={navigateToPage} />}
             />
             <Route path={pagePath.agents} element={<AgentsPage />} />
+            <Route path={`${pagePath.agents}/:agentKey`} element={<AgentExecutionPage />} />
             <Route path={pagePath.risk} element={<RiskAudit />} />
             <Route path={pagePath.roadmap} element={<Roadmap />} />
             <Route path="*" element={<Navigate to={pagePath.dashboard} replace />} />
