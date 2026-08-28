@@ -4,13 +4,14 @@ node_modules/
 .pnp.js
 
 # Build output
+.next/
+out/
 dist/
 dist-ssr/
 build/
 coverage/
-.vite/
 
-# TypeScript and Vite generated files
+# TypeScript generated files
 *.tsbuildinfo
 vite.config.js
 vite.config.d.ts
@@ -44,3 +45,5 @@ Thumbs.db
 
 # Local screenshots and generated review artifacts
 /*.png
+/.playwright-cli/
+/output/playwright/

@@ -1,5 +1,8 @@
+'use client';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   AimOutlined,
   ApartmentOutlined,
@@ -68,15 +71,6 @@ import {
   message,
 } from 'antd';
 import type { MenuProps, TableColumnsType, TabsProps } from 'antd';
-import {
-  BrowserRouter,
-  Navigate,
-  Route,
-  Routes,
-  useLocation,
-  useNavigate,
-  useParams,
-} from 'react-router-dom';
 
 const { Header, Sider, Content } = Layout;
 const { Title, Text, Paragraph } = Typography;
@@ -1508,8 +1502,7 @@ function Platforms({ active, onChange }: { active: PlatformPageKey; onChange: (k
   );
 }
 
-function AgentsPage() {
-  const navigate = useNavigate();
+function AgentsPage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const [activeAgent, setActiveAgent] = useState(agents[0]);
   const [autoApprove, setAutoApprove] = useState(false);
   const selectAgent = (agent: Agent) => setActiveAgent(agent);
@@ -1565,7 +1558,7 @@ function AgentsPage() {
       <Card
         title={`${activeAgent.name} 编排详情`}
         extra={
-          <Button type="primary" icon={<ThunderboltOutlined />} onClick={() => navigate(`/agents/${activeAgent.key}`)}>
+          <Button type="primary" icon={<ThunderboltOutlined />} onClick={() => onNavigate(`/agents/${activeAgent.key}`)}>
             执行任务
           </Button>
         }
@@ -1599,9 +1592,7 @@ function AgentsPage() {
   );
 }
 
-function AgentExecutionPage() {
-  const { agentKey } = useParams();
-  const navigate = useNavigate();
+function AgentExecutionPage({ agentKey, onNavigate }: { agentKey: string; onNavigate: (path: string) => void }) {
   const selectedAgent = agents.find((agent) => agent.key === agentKey);
   const agent = selectedAgent ?? agents[0];
   const defaultPrompt = useMemo(() => getDefaultAgentPrompt(agent), [agent]);
@@ -1644,10 +1635,6 @@ function AgentExecutionPage() {
     const scrollTimer = window.setInterval(scrollConversationToBottom, 260);
     return () => window.clearInterval(scrollTimer);
   }, [running, scrollConversationToBottom]);
-
-  if (!selectedAgent) {
-    return <Navigate to={pagePath.agents} replace />;
-  }
 
   const appendMessage = (nextMessage: Omit<AgentRunMessage, 'id' | 'timestamp'>) => {
     setMessages((current) => [
@@ -1734,7 +1721,7 @@ function AgentExecutionPage() {
                 {agent.status}
               </Tag>
               <Tag color="red">审计追溯开启</Tag>
-              <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(pagePath.agents)}>
+              <Button icon={<ArrowLeftOutlined />} onClick={() => onNavigate(pagePath.agents)}>
                 返回编排
               </Button>
             </Space>
@@ -2011,15 +1998,67 @@ function Roadmap() {
 }
 
 function AppShell() {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const page = getPageFromPath(location.pathname);
+  const pathname = usePathname();
+  const router = useRouter();
+  const normalizedPath = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
+  const page = getPageFromPath(normalizedPath);
+  const agentKey = normalizedPath.startsWith(`${pagePath.agents}/`)
+    ? normalizedPath.slice(`${pagePath.agents}/`.length)
+    : null;
+  const selectedAgent = agentKey ? agents.find((agent) => agent.key === agentKey) : null;
   const [collapsed, setCollapsed] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
 
   const selectedMenuKeys = [page];
+  const navigate = (path: string) => router.push(path);
   const navigateToPage = (nextPage: PageKey) => navigate(pagePath[nextPage]);
+
+  useEffect(() => {
+    const knownPagePath = pathPageEntries.some(([path]) => path === normalizedPath);
+
+    if (normalizedPath === '/') {
+      router.replace(pagePath.dashboard);
+    } else if (agentKey && !selectedAgent) {
+      router.replace(pagePath.agents);
+    } else if (!knownPagePath && !selectedAgent) {
+      router.replace(pagePath.dashboard);
+    }
+  }, [agentKey, normalizedPath, router, selectedAgent]);
+
+  const renderPage = () => {
+    if (selectedAgent) {
+      return <AgentExecutionPage agentKey={selectedAgent.key} onNavigate={navigate} />;
+    }
+
+    switch (page) {
+      case 'dashboard':
+        return (
+          <Dashboard
+            onSupplierSelect={setSelectedSupplier}
+            onCreateRequest={() => setRequestOpen(true)}
+          />
+        );
+      case 'lake':
+        return <ResourceLake />;
+      case 'resourcePool':
+        return <PoolPanel mode="resource" onSupplierSelect={setSelectedSupplier} />;
+      case 'flexPool':
+        return <PoolPanel mode="flex" onSupplierSelect={setSelectedSupplier} />;
+      case 'resourceDev':
+        return <Platforms active="resourceDev" onChange={navigateToPage} />;
+      case 'dataGovernance':
+        return <Platforms active="dataGovernance" onChange={navigateToPage} />;
+      case 'decision':
+        return <Platforms active="decision" onChange={navigateToPage} />;
+      case 'agents':
+        return <AgentsPage onNavigate={navigate} />;
+      case 'risk':
+        return <RiskAudit />;
+      case 'roadmap':
+        return <Roadmap />;
+    }
+  };
 
   return (
     <Layout className="app-shell">
@@ -2073,44 +2112,7 @@ function AppShell() {
           </Space>
         </Header>
         <Content className="app-content">
-          <Routes>
-            <Route path="/" element={<Navigate to={pagePath.dashboard} replace />} />
-            <Route
-              path={pagePath.dashboard}
-              element={
-                <Dashboard
-                  onSupplierSelect={setSelectedSupplier}
-                  onCreateRequest={() => setRequestOpen(true)}
-                />
-              }
-            />
-            <Route path={pagePath.lake} element={<ResourceLake />} />
-            <Route
-              path={pagePath.resourcePool}
-              element={<PoolPanel mode="resource" onSupplierSelect={setSelectedSupplier} />}
-            />
-            <Route
-              path={pagePath.flexPool}
-              element={<PoolPanel mode="flex" onSupplierSelect={setSelectedSupplier} />}
-            />
-            <Route
-              path={pagePath.resourceDev}
-              element={<Platforms active="resourceDev" onChange={navigateToPage} />}
-            />
-            <Route
-              path={pagePath.dataGovernance}
-              element={<Platforms active="dataGovernance" onChange={navigateToPage} />}
-            />
-            <Route
-              path={pagePath.decision}
-              element={<Platforms active="decision" onChange={navigateToPage} />}
-            />
-            <Route path={pagePath.agents} element={<AgentsPage />} />
-            <Route path={`${pagePath.agents}/:agentKey`} element={<AgentExecutionPage />} />
-            <Route path={pagePath.risk} element={<RiskAudit />} />
-            <Route path={pagePath.roadmap} element={<Roadmap />} />
-            <Route path="*" element={<Navigate to={pagePath.dashboard} replace />} />
-          </Routes>
+          {renderPage()}
         </Content>
       </Layout>
 
@@ -2226,9 +2228,5 @@ function AppShell() {
 }
 
 export default function App() {
-  return (
-    <BrowserRouter>
-      <AppShell />
-    </BrowserRouter>
-  );
+  return <AppShell />;
 }
